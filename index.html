@@ -1,0 +1,1101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Electrical Spare Management | SAIL</title>
+<!-- Firebase SDK -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+  import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+  import { getFirestore, collection, doc, setDoc, getDoc, query, where, onSnapshot, updateDoc, deleteDoc, addDoc } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+  // ==========================================
+  // ⚠️ REPLACE THIS WITH YOUR FIREBASE CONFIG
+  // ==========================================
+ const firebaseConfig = {
+  apiKey: "AIzaSyAls_jrbIhevaIKRXyExfV-oi5TtPXybDw",
+  authDomain: "spare-management-system-96c0a.firebaseapp.com",
+  projectId: "spare-management-system-96c0a",
+  storageBucket: "spare-management-system-96c0a.firebasestorage.app",
+  messagingSenderId: "422688644068",
+  appId: "1:422688644068:web:5acc88b75fe8e4df9845f1",
+  measurementId: "G-B31X1XNQ7Z"
+};
+
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+
+  // ==========================================
+  // CONSTANTS & STATE
+  // ==========================================
+  const SECTIONS = ["COB 1-4","COB 5-8","COB 9-10","COB 11","CDCP","CSP 1","CSP 2","CSP 3","CSP 4","CCD","CHP","CPP 2"];
+  let CURRENT = null;
+  let DB_SPARES = [];
+  let DB_USAGE = [];
+  let DB_USERS = [];
+  let activeTab = 'dashboard';
+  let unsubSpares = null;
+  let unsubUsage = null;
+  let unsubUsers = null;
+
+  // Helpers
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const todayStr = () => new Date().toISOString().slice(0,10);
+
+  // ==========================================
+  // DOM ELEMENTS
+  // ==========================================
+  const authScreen = document.getElementById('authScreen');
+  const mainApp = document.getElementById('mainApp');
+  const contentArea = document.getElementById('contentArea');
+  const authMsg = document.getElementById('authMsg');
+  const modalContainer = document.getElementById('modalContainer');
+
+  // ==========================================
+  // AUTHENTICATION LOGIC
+  // ==========================================
+  window.switchAuthTab = (tab) => {
+    authMsg.classList.add('hidden');
+    if (tab === 'login') {
+      document.getElementById('loginForm').classList.remove('hidden');
+      document.getElementById('signupForm').classList.add('hidden');
+      document.getElementById('tabLogin').className = 'btn btn-primary';
+      document.getElementById('tabSignup').className = 'btn btn-outline';
+    } else {
+      document.getElementById('loginForm').classList.add('hidden');
+      document.getElementById('signupForm').classList.remove('hidden');
+      document.getElementById('tabLogin').className = 'btn btn-outline';
+      document.getElementById('tabSignup').className = 'btn btn-primary';
+    }
+  };
+
+  const showAuthError = (msg) => {
+    authMsg.textContent = msg;
+    authMsg.classList.remove('hidden');
+  };
+
+  // Helper to ensure user doesn't type an email
+  const sanitizeEmpId = (id) => {
+    let clean = id.trim().toLowerCase();
+    if (clean.includes('@')) clean = clean.split('@')[0];
+    return clean;
+  };
+
+  // Populate Signup Checkboxes
+  document.getElementById('signupSections').innerHTML = SECTIONS.map(s => `
+    <label style="display:flex; align-items:center; gap:8px; padding:10px; background:#f8fafc; border:1px solid var(--border); border-radius:8px; margin-bottom:8px; cursor:pointer; text-transform:none;">
+      <input type="checkbox" name="signupSec" value="${esc(s)}" style="width:20px; height:20px;">
+      <span style="font-size:15px; font-weight:500; color:var(--text);">${esc(s)}</span>
+    </label>
+  `).join('');
+
+  document.getElementById('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const empId = sanitizeEmpId(fd.get('empId'));
+    const password = fd.get('password');
+    
+    if(!empId) return showAuthError('Please enter a valid Employee ID');
+    const email = `${empId}@sail.com`; // Internal Firebase requirement
+    
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+    } catch (error) {
+      showAuthError('Invalid Employee ID or Password');
+    }
+  });
+
+  document.getElementById('signupForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const name = fd.get('name').trim();
+    const empId = sanitizeEmpId(fd.get('empId'));
+    const pass = fd.get('password');
+    const pass2 = fd.get('password2');
+    const sections = Array.from(document.querySelectorAll('input[name="signupSec"]:checked')).map(cb => cb.value);
+    
+    if (!empId) return showAuthError('Please enter a valid Employee ID');
+    if (!sections.length) return showAuthError('Please select at least one section');
+    if (pass !== pass2) return showAuthError('Passwords do not match');
+    if (pass.length < 6) return showAuthError('Password must be at least 6 characters');
+
+    const email = `${empId}@sail.com`;
+
+    try {
+      const userCred = await createUserWithEmailAndPassword(auth, email, pass);
+      await setDoc(doc(db, 'users', userCred.user.uid), {
+        name, empId, sections, role: 'user', status: 'pending'
+      });
+      await signOut(auth); // Force logout until approved
+      alert('Signup successful! Please wait for Admin approval before logging in.');
+      window.switchAuthTab('login');
+      e.target.reset();
+    } catch (error) {
+      if (error.code === 'auth/email-already-in-use') {
+        showAuthError('This Employee ID is already registered.');
+      } else {
+        showAuthError(error.message);
+      }
+    }
+  });
+
+  window.logout = async () => {
+    await signOut(auth);
+  };
+
+  // Auth State Listener
+  onAuthStateChanged(auth, async (user) => {
+    if (user) {
+      const docRef = doc(db, 'users', user.uid);
+      const docSnap = await getDoc(docRef);
+      
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        if (data.status !== 'approved') {
+          await signOut(auth);
+          showAuthError('Your account is pending Admin approval.');
+          return;
+        }
+        CURRENT = { id: user.uid, ...data };
+        startApp();
+      } else {
+        await signOut(auth);
+        showAuthError('User data not found. Contact Admin.');
+      }
+    } else {
+      // Logged out
+      CURRENT = null;
+      authScreen.classList.remove('hidden');
+      mainApp.classList.add('hidden');
+      if (unsubSpares) unsubSpares();
+      if (unsubUsage) unsubUsage();
+      if (unsubUsers) unsubUsers();
+    }
+  });
+
+  function startApp() {
+    authScreen.classList.add('hidden');
+    mainApp.classList.remove('hidden');
+    
+    document.getElementById('uiName').textContent = CURRENT.name;
+    document.getElementById('uiRole').textContent = CURRENT.role === 'admin' ? 'Administrator' : CURRENT.sections.join(', ');
+    document.getElementById('uiAvatar').textContent = CURRENT.name.charAt(0).toUpperCase();
+    
+    // Show/Hide Admin tabs
+    if (CURRENT.role === 'admin') {
+      document.getElementById('tabAdminAll').classList.remove('hidden');
+      document.getElementById('tabAdminUsers').classList.remove('hidden');
+      document.getElementById('tabAdminApprove').classList.remove('hidden');
+    }
+    
+    // Setup Realtime Listeners
+    setupListeners();
+    window.navTo('dashboard');
+  }
+
+  // ==========================================
+  // REALTIME DATABASE LISTENERS
+  // ==========================================
+  function setupListeners() {
+    if (unsubSpares) unsubSpares();
+    if (unsubUsage) unsubUsage();
+    if (unsubUsers) unsubUsers();
+
+    // Spares Listener
+    const sparesQuery = CURRENT.role === 'admin' ? collection(db, 'spares') : query(collection(db, 'spares'), where('section', 'in', CURRENT.sections));
+    unsubSpares = onSnapshot(sparesQuery, (snapshot) => {
+      DB_SPARES = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      if (activeTab === 'myspares' || activeTab === 'dashboard' || activeTab === 'admin') window.navTo(activeTab);
+    });
+
+    // Usage Listener
+    const usageQuery = CURRENT.role === 'admin' ? collection(db, 'usage') : query(collection(db, 'usage'), where('usedById', '==', CURRENT.id));
+    unsubUsage = onSnapshot(usageQuery, (snapshot) => {
+      DB_USAGE = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a,b) => b.createdAt - a.createdAt);
+      if (activeTab === 'analytics') window.navTo(activeTab);
+    });
+
+    // Admin Users Listener
+    if (CURRENT.role === 'admin') {
+      unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
+        DB_USERS = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        if (activeTab === 'users' || activeTab === 'approve') window.navTo(activeTab);
+      });
+    }
+  }
+
+  // ==========================================
+  // NAVIGATION & RENDER
+  // ==========================================
+  window.navTo = (tab) => {
+    activeTab = tab;
+    
+    document.querySelectorAll('.nav-tab').forEach(el => {
+      if (el.dataset.tab === tab) el.classList.add('active');
+      else el.classList.remove('active');
+    });
+
+    const stickyBar = document.getElementById('stickyBottomActions');
+    if (tab === 'myspares') stickyBar.classList.remove('hidden');
+    else stickyBar.classList.add('hidden');
+    
+    switch(tab) {
+      case 'dashboard': contentArea.innerHTML = renderDashboard(); break;
+      case 'myspares': contentArea.innerHTML = renderMySpares(); break;
+      case 'analytics': contentArea.innerHTML = renderAnalytics(); break;
+      case 'admin': contentArea.innerHTML = renderAdminSpares(); break;
+      case 'users': contentArea.innerHTML = renderAdminUsers(); break;
+      case 'approve': contentArea.innerHTML = renderAdminApprovals(); break;
+    }
+  };
+
+  // ==========================================
+  // VIEW: DASHBOARD
+  // ==========================================
+  function renderDashboard() {
+    const lowStockItems = DB_SPARES.filter(s => Number(s.qty) <= (s.lowStockAlert || 5));
+    
+    const lowStockHtml = lowStockItems.length ? lowStockItems.map(s => `
+      <tr>
+        <td data-label="Spare"><b>${esc(s.name)}</b></td>
+        <td data-label="Make">${esc(s.make)}</td>
+        <td data-label="Location">${esc(s.location)}</td>
+        <td data-label="Stock"><span class="badge ${s.qty == 0 ? 'badge-red' : 'badge-orange'}">${s.qty} nos.</span></td>
+      </tr>
+    `).join('') : `<tr><td colspan="4" style="text-align:center; padding:30px; color:var(--text-light);">All stock levels are healthy 👍</td></tr>`;
+
+    return `
+      <div class="card-header"><h2>Dashboard Overview</h2></div>
+      <div class="card-body">
+        <h3 style="margin:0 0 16px; font-size:16px; color:var(--danger);">⚠️ Items needing attention</h3>
+        <p style="color:var(--text-light); font-size:13px; margin-top:-10px; margin-bottom:20px;">
+          Items below their specified critical stock levels.
+        </p>
+        <div class="table-responsive">
+          <table>
+            <thead><tr><th>Spare Name</th><th>Make</th><th>Storage Loc.</th><th>Available</th></tr></thead>
+            <tbody>${lowStockHtml}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  // ==========================================
+  // VIEW: MY SPARES
+  // ==========================================
+  function renderMySpares() {
+    if (!DB_SPARES.length) {
+      return `<div class="card-body" style="text-align:center; padding:50px 20px;">
+        <h2 style="color:var(--text-light); margin-bottom:20px;">No spares added yet.</h2>
+        <button class="btn btn-primary" style="width:auto;" onclick="openAddSpareModal()">➕ Add Your First Spare</button>
+      </div>`;
+    }
+
+    const rows = DB_SPARES.map(s => {
+      const threshold = s.lowStockAlert || 5;
+      const isLow = Number(s.qty) <= threshold;
+      return `
+        <tr data-search="${esc(s.name + ' ' + s.make + ' ' + s.capacity + ' ' + s.location)}">
+          <td data-label="Spare"><b>${esc(s.name)}</b><br><small style="color:var(--text-light)">${esc(s.capacity)}</small></td>
+          <td data-label="Make">${esc(s.make)}</td>
+          <td data-label="Section"><span class="badge badge-green" style="background:#e0f2fe; color:#0369a1;">${esc(s.section)}</span></td>
+          <td data-label="Location">${esc(s.location)}</td>
+          <td data-label="Stock">
+            <span class="badge ${isLow ? (s.qty==0?'badge-red':'badge-orange') : 'badge-green'}">${s.qty} nos.</span>
+            <div style="font-size:11px; color:var(--text-light); margin-top:4px;">Alert at: ${threshold}</div>
+          </td>
+          <td data-label="Actions">
+            <div style="display:flex; gap:8px; justify-content:flex-end;">
+              <button class="btn btn-sm btn-outline" onclick="openSpareModal('${s.id}')">Options</button>
+              <button class="btn btn-sm btn-outline" style="color:var(--navy); border-color:var(--navy);" onclick="openEditModal('${s.id}')">✏️ Edit</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    return `
+      <div class="card-header"><h2>My Spares</h2></div>
+      <div class="card-body">
+        <div class="search-box">
+          <input type="text" placeholder="Search by name, make, location..." oninput="filterTable('mySparesTable', this.value)">
+        </div>
+        <div class="table-responsive">
+          <table id="mySparesTable">
+            <thead><tr><th>Spare (Cap)</th><th>Make</th><th>Section</th><th>Storage Loc.</th><th>Available</th><th style="text-align:right;">Actions</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  // ==========================================
+  // MODALS & ACTIONS
+  // ==========================================
+  window.openAddSpareModal = () => {
+    const sectionOptions = CURRENT.sections.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+    
+    modalContainer.innerHTML = `
+      <div class="modal-overlay" onclick="closeModal(event)">
+        <div class="modal-content" onclick="event.stopPropagation()">
+          <div class="modal-header">
+            <h3>➕ Add New Spare</h3>
+            <button class="btn btn-sm btn-outline" onclick="closeModal()" style="padding:4px 8px;">✕</button>
+          </div>
+          <div class="modal-body">
+            <form id="addSpareForm">
+              <div class="form-group">
+                <label>Assign to Section *</label>
+                <select name="section" required>${sectionOptions}</select>
+              </div>
+              <div class="form-group">
+                <label>Spare Name *</label>
+                <input type="text" name="name" required placeholder="e.g. Power Contactor">
+              </div>
+              <div class="form-group">
+                <label>Make / Brand *</label>
+                <input type="text" name="make" required placeholder="e.g. Schneider">
+              </div>
+              <div class="form-group">
+                <label>Capacity / Rating *</label>
+                <input type="text" name="capacity" required placeholder="e.g. 40A, 415V">
+              </div>
+              <div class="form-group">
+                <label>Current Quantity (Nos.) *</label>
+                <input type="number" name="qty" required min="1" value="1">
+              </div>
+              <div class="form-group">
+                <label>Critical Low Stock Alert (Nos.) *</label>
+                <input type="number" name="lowStockAlert" required min="1" value="5">
+              </div>
+              <div class="form-group">
+                <label>Storage Location *</label>
+                <input type="text" name="location" required placeholder="e.g. Rack A, Shelf 2">
+              </div>
+              <div class="form-group">
+                <label>Description (Optional)</label>
+                <textarea name="description" rows="2"></textarea>
+              </div>
+              <button type="submit" class="btn btn-primary" style="width:100%;">Save Spare</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('addSpareForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await addDoc(collection(db, "spares"), {
+          ownerId: CURRENT.id,
+          ownerName: CURRENT.name,
+          section: fd.get('section'),
+          name: fd.get('name').trim(),
+          make: fd.get('make').trim(),
+          capacity: fd.get('capacity').trim(),
+          qty: parseInt(fd.get('qty')),
+          lowStockAlert: parseInt(fd.get('lowStockAlert')),
+          location: fd.get('location').trim(),
+          description: fd.get('description').trim(),
+          createdAt: Date.now()
+        });
+        closeModal();
+        window.navTo('myspares');
+      } catch(err) { alert("Error adding spare: " + err.message); }
+    });
+  };
+
+  window.openEditModal = (spareId) => {
+    const spare = DB_SPARES.find(s => s.id === spareId);
+    if (!spare) return;
+    
+    const sectionOptions = CURRENT.sections.map(s => `<option value="${esc(s)}" ${s === spare.section ? 'selected' : ''}>${esc(s)}</option>`).join('');
+    
+    modalContainer.innerHTML = `
+      <div class="modal-overlay" onclick="closeModal(event)">
+        <div class="modal-content" onclick="event.stopPropagation()">
+          <div class="modal-header">
+            <h3>✏️ Edit Spare Details</h3>
+            <button class="btn btn-sm btn-outline" onclick="closeModal()" style="padding:4px 8px;">✕</button>
+          </div>
+          <div class="modal-body">
+            <form id="editSpareForm">
+              <div class="form-group">
+                <label>Section *</label>
+                <select name="section" required>${sectionOptions}</select>
+              </div>
+              <div class="form-group">
+                <label>Spare Name *</label>
+                <input type="text" name="name" required value="${esc(spare.name)}">
+              </div>
+              <div class="form-group">
+                <label>Make *</label>
+                <input type="text" name="make" required value="${esc(spare.make)}">
+              </div>
+              <div class="form-group">
+                <label>Capacity *</label>
+                <input type="text" name="capacity" required value="${esc(spare.capacity)}">
+              </div>
+              <div class="form-group">
+                <label>Critical Low Stock Alert *</label>
+                <input type="number" name="lowStockAlert" required min="1" value="${spare.lowStockAlert || 5}">
+              </div>
+              <div class="form-group">
+                <label>Storage Location *</label>
+                <input type="text" name="location" required value="${esc(spare.location)}">
+              </div>
+              <div class="form-group">
+                <label>Description</label>
+                <textarea name="description" rows="2">${esc(spare.description || '')}</textarea>
+              </div>
+              <button type="submit" class="btn btn-primary" style="width:100%;">Save Changes</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('editSpareForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await updateDoc(doc(db, 'spares', spareId), {
+          section: fd.get('section'),
+          name: fd.get('name').trim(),
+          make: fd.get('make').trim(),
+          capacity: fd.get('capacity').trim(),
+          lowStockAlert: parseInt(fd.get('lowStockAlert')),
+          location: fd.get('location').trim(),
+          description: fd.get('description').trim()
+        });
+        closeModal();
+      } catch(err) { alert("Error updating: " + err.message); }
+    });
+  };
+
+  window.openSpareModal = (spareId) => {
+    const spare = DB_SPARES.find(s => s.id === spareId);
+    if (!spare) return;
+    
+    modalContainer.innerHTML = `
+      <div class="modal-overlay" onclick="closeModal(event)">
+        <div class="modal-content" onclick="event.stopPropagation()">
+          <div class="modal-header">
+            <h3>${esc(spare.name)}</h3>
+            <button class="btn btn-sm btn-outline" onclick="closeModal()" style="padding:4px 8px;">✕</button>
+          </div>
+          <div style="padding:16px; background:#f8fafc; border-bottom:1px solid var(--border); font-size:14px;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <div><strong>Make:</strong> ${esc(spare.make)}</div>
+              <div><strong>Capacity:</strong> ${esc(spare.capacity)}</div>
+              <div><strong>Location:</strong> ${esc(spare.location)}</div>
+              <div><strong>Stock:</strong> <span class="badge badge-green">${spare.qty} nos.</span></div>
+            </div>
+          </div>
+          <div class="modal-body">
+            <div style="display:flex; gap:10px; margin-bottom:20px;">
+              <button class="btn btn-outline" style="flex:1;" onclick="toggleModalTab('restock')" id="btnTabRestock">📥 Add Stock</button>
+              <button class="btn btn-primary" style="flex:1;" onclick="toggleModalTab('use')" id="btnTabUse">📤 Issue Spare</button>
+            </div>
+            <form id="restockForm" class="hidden">
+              <div class="form-group">
+                <label>Quantity to Add *</label>
+                <input type="number" name="qty" required min="1" value="1">
+              </div>
+              <button type="button" class="btn btn-success" style="width:100%;" onclick="submitRestock('${spare.id}')">Confirm Restock</button>
+            </form>
+            <form id="useForm">
+              <div class="form-group">
+                <label>Quantity to Issue *</label>
+                <input type="number" name="qty" required min="1" max="${spare.qty}" value="1">
+              </div>
+              <div class="form-group">
+                <label>Used In Section *</label>
+                <select name="usedInSection" required>
+                  ${SECTIONS.map(s => `<option value="${esc(s)}" ${CURRENT.sections.includes(s) ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Equipment / Specific Location *</label>
+                <input type="text" name="equip" required placeholder="e.g. Pusher Machine No. 3">
+              </div>
+              <div class="form-group">
+                <label>Date *</label>
+                <input type="date" name="date" required value="${todayStr()}">
+              </div>
+              <button type="button" class="btn btn-primary" style="width:100%;" onclick="submitUse('${spare.id}')">Confirm Issue</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
+  window.toggleModalTab = (type) => {
+    const btnR = document.getElementById('btnTabRestock');
+    const btnU = document.getElementById('btnTabUse');
+    const formR = document.getElementById('restockForm');
+    const formU = document.getElementById('useForm');
+    if (type === 'restock') {
+      btnR.className = 'btn btn-primary'; btnU.className = 'btn btn-outline';
+      formR.classList.remove('hidden'); formU.classList.add('hidden');
+    } else {
+      btnR.className = 'btn btn-outline'; btnU.className = 'btn btn-primary';
+      formR.classList.add('hidden'); formU.classList.remove('hidden');
+    }
+  };
+
+  window.submitRestock = async (id) => {
+    const qty = parseInt(document.getElementById('restockForm').querySelector('[name="qty"]').value);
+    if (!qty || qty < 1) return alert('Enter a valid quantity');
+    
+    const spare = DB_SPARES.find(s => s.id === id);
+    try {
+      await updateDoc(doc(db, 'spares', id), { qty: Number(spare.qty) + qty });
+      closeModal();
+    } catch(e) { alert(e.message); }
+  };
+
+  window.submitUse = async (id) => {
+    const form = document.getElementById('useForm');
+    const qty = parseInt(form.querySelector('[name="qty"]').value);
+    const section = form.querySelector('[name="usedInSection"]').value;
+    const equip = form.querySelector('[name="equip"]').value.trim();
+    const date = form.querySelector('[name="date"]').value;
+    
+    if (!qty || qty < 1) return alert('Enter a valid quantity');
+    if (!equip) return alert('Enter equipment/location');
+    
+    const spare = DB_SPARES.find(s => s.id === id);
+    if (qty > spare.qty) return alert('Not enough stock available!');
+    
+    try {
+      await updateDoc(doc(db, 'spares', id), { qty: Number(spare.qty) - qty });
+      await addDoc(collection(db, 'usage'), {
+        spareId: spare.id,
+        spareName: spare.name,
+        make: spare.make,
+        capacity: spare.capacity,
+        qty: qty,
+        usedInSection: section,
+        equip: equip,
+        date: date,
+        usedById: CURRENT.id,
+        usedByName: CURRENT.name,
+        createdAt: Date.now()
+      });
+      closeModal();
+    } catch(e) { alert(e.message); }
+  };
+
+  window.openGenericUseModal = () => {
+    if (!DB_SPARES.length) return alert("No spares available.");
+    const options = DB_SPARES.filter(s => s.qty > 0).map(s => `<option value="${s.id}">${esc(s.name)} (${s.qty} available)</option>`).join('');
+    if (!options) return alert("All spares are out of stock.");
+
+    modalContainer.innerHTML = `
+      <div class="modal-overlay" onclick="closeModal(event)">
+        <div class="modal-content" onclick="event.stopPropagation()">
+          <div class="modal-header"><h3>📤 Issue Spare</h3><button class="btn btn-sm btn-outline" onclick="closeModal()" style="padding:4px 8px;">✕</button></div>
+          <div class="modal-body">
+            <form id="genericUseForm">
+              <div class="form-group">
+                <label>Select Spare *</label>
+                <select name="spareId" required>
+                  <option value="">-- Choose --</option>
+                  ${options}
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Quantity *</label>
+                <input type="number" name="qty" required min="1" value="1">
+              </div>
+              <div class="form-group">
+                <label>Used In Section *</label>
+                <select name="usedInSection" required>
+                  ${SECTIONS.map(s => `<option value="${esc(s)}" ${CURRENT.sections.includes(s) ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Equipment / Location *</label>
+                <input type="text" name="equip" required placeholder="e.g. Panel B">
+              </div>
+              <div class="form-group">
+                <label>Date *</label>
+                <input type="date" name="date" required value="${todayStr()}">
+              </div>
+              <button type="submit" class="btn btn-primary" style="width:100%;">Confirm Issue</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('genericUseForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const id = fd.get('spareId');
+      const qty = parseInt(fd.get('qty'));
+      const spare = DB_SPARES.find(s => s.id === id);
+      if (qty > spare.qty) return alert('Not enough stock!');
+      
+      try {
+        await updateDoc(doc(db, 'spares', id), { qty: Number(spare.qty) - qty });
+        await addDoc(collection(db, 'usage'), {
+          spareId: spare.id, spareName: spare.name, make: spare.make, capacity: spare.capacity,
+          qty: qty, usedInSection: fd.get('usedInSection'), equip: fd.get('equip').trim(),
+          date: fd.get('date'), usedById: CURRENT.id, usedByName: CURRENT.name, createdAt: Date.now()
+        });
+        closeModal();
+      } catch(err) { alert(err.message); }
+    });
+  };
+
+  window.closeModal = (e) => {
+    if (e && e.target !== e.currentTarget) return;
+    modalContainer.innerHTML = '';
+  };
+
+  // ==========================================
+  // VIEW: ANALYTICS
+  // ==========================================
+  function renderAnalytics() {
+    if (!DB_USAGE.length) {
+      return `<div class="card-body" style="text-align:center; padding:50px;">No usage data available yet.</div>`;
+    }
+
+    const agg = {};
+    DB_USAGE.forEach(u => {
+      if (!agg[u.spareName]) agg[u.spareName] = { qty: 0, make: u.make };
+      agg[u.spareName].qty += u.qty;
+    });
+
+    const sorted = Object.keys(agg).map(k => ({ name: k, qty: agg[k].qty, make: agg[k].make })).sort((a,b) => b.qty - a.qty);
+    const maxQty = sorted[0].qty;
+    
+    const chartHtml = sorted.map(item => {
+      const pct = Math.max(5, (item.qty / maxQty) * 100);
+      return `
+        <div class="analytics-row">
+          <div class="analytics-label">
+            <span>${esc(item.name)} <small style="font-weight:normal; color:var(--text-light)">(${esc(item.make)})</small></span>
+            <span>${item.qty} nos.</span>
+          </div>
+          <div class="analytics-bar-bg"><div class="analytics-bar-fill" style="width: ${pct}%;"></div></div>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="card-header"><h2>Usage Patterns</h2></div>
+      <div class="card-body">
+        <p style="color:var(--text-light); margin-bottom:24px; font-size:14px;">Total quantity of spares consumed over time.</p>
+        <div style="background:white; padding:20px; border-radius:8px; border:1px solid var(--border);">${chartHtml}</div>
+      </div>
+    `;
+  }
+
+  // ==========================================
+  // ADMIN VIEWS
+  // ==========================================
+  function renderAdminSpares() {
+    const rows = DB_SPARES.map(s => `
+      <tr data-search="${esc(s.name + ' ' + s.make + ' ' + s.section + ' ' + s.ownerName)}">
+        <td data-label="Spare"><b>${esc(s.name)}</b><br><small>${esc(s.capacity)}</small></td>
+        <td data-label="Make">${esc(s.make)}</td>
+        <td data-label="Owner">${esc(s.ownerName)}</td>
+        <td data-label="Section"><span class="badge badge-green" style="background:#e0f2fe; color:#0369a1;">${esc(s.section)}</span></td>
+        <td data-label="Stock">${s.qty} nos.</td>
+      </tr>
+    `).join('');
+
+    return `
+      <div class="card-header"><h2>All Spares (Admin)</h2></div>
+      <div class="card-body">
+        <div class="search-box">
+          <input type="text" placeholder="Search by name, section, owner..." oninput="filterTable('adminSparesTable', this.value)">
+        </div>
+        <div class="table-responsive">
+          <table id="adminSparesTable">
+            <thead><tr><th>Spare</th><th>Make</th><th>Owner</th><th>Section</th><th>Stock</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="5" style="text-align:center;">No spares in system</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAdminUsers() {
+    const rows = DB_USERS.filter(u => u.status === 'approved').map(u => `
+      <tr>
+        <td data-label="Name"><b>${esc(u.name)}</b></td>
+        <td data-label="ID">${esc(u.empId)}</td>
+        <td data-label="Sections"><span class="badge badge-green">${esc(u.sections.join(', ') || 'ALL')}</span></td>
+        <td data-label="Role">${u.role === 'admin' ? 'Admin' : 'User'}</td>
+      </tr>
+    `).join('');
+
+    return `
+      <div class="card-header"><h2>Approved Users</h2></div>
+      <div class="card-body">
+        <div class="table-responsive">
+          <table>
+            <thead><tr><th>Name</th><th>Employee ID</th><th>Sections</th><th>Role</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAdminApprovals() {
+    const pending = DB_USERS.filter(u => u.status === 'pending');
+    
+    if (!pending.length) {
+      return `<div class="card-body" style="text-align:center; padding:50px;">
+        <h2 style="color:var(--success);">✅ No pending approvals</h2>
+      </div>`;
+    }
+
+    const rows = pending.map(u => `
+      <tr>
+        <td data-label="Name"><b>${esc(u.name)}</b></td>
+        <td data-label="ID">${esc(u.empId)}</td>
+        <td data-label="Sections">${esc(u.sections.join(', '))}</td>
+        <td data-label="Action">
+          <div style="display:flex; gap:8px; justify-content:flex-end;">
+            <button class="btn btn-sm btn-success" onclick="approveUser('${u.id}')">✅ Approve</button>
+            <button class="btn btn-sm btn-danger" onclick="rejectUser('${u.id}')">❌ Reject</button>
+          </div>
+        </td>
+      </tr>
+    `).join('');
+
+    return `
+      <div class="card-header"><h2>Pending Approvals</h2></div>
+      <div class="card-body">
+        <p style="color:var(--text-light); margin-bottom:20px;">These users have requested access. Approve them to allow login.</p>
+        <div class="table-responsive">
+          <table>
+            <thead><tr><th>Name</th><th>Employee ID</th><th>Requested Sections</th><th style="text-align:right;">Action</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  window.approveUser = async (uid) => {
+    try {
+      await updateDoc(doc(db, 'users', uid), { status: 'approved' });
+    } catch(e) { alert(e.message); }
+  };
+
+  window.rejectUser = async (uid) => {
+    if (!confirm("Reject and delete this signup request?")) return;
+    try {
+      await deleteDoc(doc(db, 'users', uid));
+    } catch(e) { alert(e.message); }
+  };
+
+  // ==========================================
+  // UTILITIES
+  // ==========================================
+  window.filterTable = (tableId, query) => {
+    const trs = document.querySelectorAll(`#${tableId} tbody tr`);
+    const q = query.toLowerCase().trim();
+    trs.forEach(tr => {
+      const searchData = tr.getAttribute('data-search');
+      if (!searchData) return;
+      tr.style.display = (q === '' || searchData.toLowerCase().includes(q)) ? '' : 'none';
+    });
+  };
+</script>
+
+<style>
+  /* ========== GLOBAL & THEME ========== */
+  *, *::before, *::after { box-sizing: border-box; }
+  :root {
+    --navy: #14344c;
+    --navy-light: #1d4b6d;
+    --bg: #eef2f6;
+    --card: #ffffff;
+    --text: #1e293b;
+    --text-light: #64748b;
+    --accent: #f59e0b;
+    --danger: #ef4444;
+    --success: #10b981;
+    --border: #cbd5e1;
+    --radius: 12px;
+    --shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03);
+  }
+  body {
+    margin: 0; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    background-color: var(--bg); color: var(--text); font-size: 16px;
+    -webkit-tap-highlight-color: transparent; padding-bottom: 90px;
+  }
+  .hidden { display: none !important; }
+  
+  /* ========== AUTH SCREEN ========== */
+  .auth-container {
+    min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    padding: 20px; background: linear-gradient(135deg, var(--navy) 0%, var(--navy-light) 100%);
+  }
+  .auth-card {
+    background: var(--card); width: 100%; max-width: 420px; padding: 40px 30px;
+    border-radius: var(--radius); box-shadow: 0 10px 25px rgba(0,0,0,0.2);
+  }
+  .auth-logo { text-align: center; margin-bottom: 30px; }
+  .auth-logo h1 { color: var(--navy); font-size: 22px; margin: 10px 0 0; }
+  .auth-logo p { color: var(--text-light); margin: 5px 0 0; font-size: 14px; }
+  
+  /* ========== FORMS & INPUTS ========== */
+  .form-group { margin-bottom: 18px; }
+  label {
+    display: block; font-size: 13px; font-weight: 700; color: var(--text-light);
+    text-transform: uppercase; margin-bottom: 8px; letter-spacing: 0.5px;
+  }
+  input, select, textarea {
+    width: 100%; padding: 14px 16px; font-size: 16px; font-family: inherit;
+    border: 1px solid var(--border); border-radius: 8px; background-color: #f8fafc;
+    color: var(--text); transition: all 0.2s; outline: none;
+  }
+  input:focus, select:focus, textarea:focus {
+    border-color: var(--navy); background-color: #fff; box-shadow: 0 0 0 3px rgba(20, 52, 76, 0.1);
+  }
+  textarea { resize: vertical; min-height: 80px; }
+  
+  /* Search Input Style */
+  .search-box { position: relative; margin-bottom: 16px; }
+  .search-box input { padding-left: 40px; border-radius: 50px; background: #fff; }
+  .search-box::before {
+    content: "🔍"; position: absolute; left: 16px; top: 50%; transform: translateY(-50%);
+    font-size: 16px; color: var(--text-light);
+  }
+  
+  /* ========== BUTTONS ========== */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 14px 24px; font-size: 16px; font-weight: 600; border-radius: 8px;
+    border: none; cursor: pointer; transition: all 0.2s;
+  }
+  .btn-sm { padding: 10px 16px; font-size: 14px; width: auto; border-radius: 6px; }
+  .btn-primary { background-color: var(--navy); color: white; }
+  .btn-primary:hover { background-color: var(--navy-light); }
+  .btn-outline { background-color: transparent; border: 1px solid var(--border); color: var(--text); background-color: #fff;}
+  .btn-outline:hover { background-color: #f1f5f9; }
+  .btn-danger { background-color: var(--danger); color: white; }
+  .btn-success { background-color: var(--success); color: white; }
+  
+  /* ========== MAIN APP LAYOUT ========== */
+  .app-wrapper { max-width: 1200px; margin: 0 auto; padding: 16px; }
+  
+  /* Header */
+  .top-header {
+    background-color: var(--navy); color: white; border-radius: var(--radius);
+    padding: 16px 24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 16px; margin-bottom: 20px; box-shadow: var(--shadow);
+  }
+  .header-brand { display: flex; align-items: center; gap: 12px; }
+  .header-brand h1 { font-size: 18px; margin: 0; font-weight: 700; }
+  .header-brand p { font-size: 12px; margin: 2px 0 0; color: #cbd5e1; }
+  
+  .header-user { display: flex; align-items: center; gap: 12px; }
+  .user-info { text-align: right; display: none; }
+  .user-info span { display: block; font-size: 14px; font-weight: 600; }
+  .user-info small { font-size: 12px; color: #cbd5e1; }
+  .avatar {
+    width: 40px; height: 40px; background-color: var(--accent); color: #000;
+    border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 18px;
+  }
+  
+  /* Tabs Navigation */
+  .nav-tabs {
+    display: flex; background-color: white; padding: 6px; border-radius: 50px;
+    box-shadow: var(--shadow); overflow-x: auto; white-space: nowrap; margin-bottom: 20px;
+  }
+  .nav-tabs::-webkit-scrollbar { display: none; }
+  .nav-tab {
+    padding: 12px 24px; border: none; background: transparent; font-size: 15px;
+    font-weight: 600; color: var(--text-light); border-radius: 50px; cursor: pointer;
+    transition: all 0.2s; flex-shrink: 0;
+  }
+  .nav-tab.active { background-color: var(--navy); color: white; }
+  
+  /* Content Area */
+  .content-area { background-color: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+  .card-header {
+    background-color: var(--navy); color: white; padding: 16px 24px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .card-header h2 { margin: 0; font-size: 18px; }
+  .card-body { padding: 24px; }
+  
+  /* Tables */
+  .table-responsive { width: 100%; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; min-width: 600px; }
+  th {
+    text-align: left; padding: 14px 16px; background-color: #f8fafc; color: var(--text-light);
+    font-size: 13px; text-transform: uppercase; border-bottom: 2px solid var(--border);
+  }
+  td { padding: 16px; border-bottom: 1px solid var(--border); font-size: 15px; vertical-align: middle; }
+  
+  /* Badges */
+  .badge { padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 700; display: inline-block;}
+  .badge-green { background: #d1fae5; color: #065f46; }
+  .badge-orange { background: #fef3c7; color: #92400e; }
+  .badge-red { background: #fee2e2; color: #991b1b; }
+
+  /* Sticky Bottom Actions */
+  .sticky-actions {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    width: calc(100% - 32px); max-width: 600px;
+    background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(10px);
+    padding: 12px; border-radius: 50px; box-shadow: 0 10px 25px rgba(0,0,0,0.15);
+    display: flex; gap: 12px; z-index: 1000; border: 1px solid var(--border);
+  }
+  .sticky-actions .btn { flex: 1; border-radius: 50px; }
+  
+  /* Analytics Bar Chart */
+  .analytics-row { margin-bottom: 16px; }
+  .analytics-label { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 14px; font-weight: 600; }
+  .analytics-bar-bg { background-color: #f1f5f9; border-radius: 8px; height: 16px; overflow: hidden; }
+  .analytics-bar-fill { background-color: var(--navy-light); height: 100%; border-radius: 8px; transition: width 0.5s ease; }
+
+  /* Modals */
+  .modal-overlay {
+    position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5);
+    display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 2000;
+  }
+  .modal-content {
+    background: white; width: 100%; max-width: 500px; border-radius: var(--radius);
+    max-height: 90vh; overflow-y: auto; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1);
+  }
+  .modal-header { padding: 20px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .modal-header h3 { margin: 0; font-size: 18px; }
+  .modal-body { padding: 20px; }
+  
+  /* Mobile specific styles */
+  @media (max-width: 768px) {
+    .user-info { display: block; }
+    .app-wrapper { padding: 10px; }
+    .top-header { padding: 16px; }
+    .card-body { padding: 16px; }
+    
+    /* Make tables stack on mobile */
+    table, thead, tbody, th, td, tr { display: block; }
+    thead tr { position: absolute; top: -9999px; left: -9999px; }
+    tr { border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 16px; background: white; box-shadow: var(--shadow); }
+    td { border: none; border-bottom: 1px solid #f1f5f9; position: relative; padding-left: 45%; text-align: right; min-height: 50px; display: flex; align-items: center; justify-content: flex-end; }
+    td::before {
+      content: attr(data-label); position: absolute; left: 16px; width: 40%;
+      text-align: left; font-weight: 700; font-size: 13px; color: var(--text-light);
+      text-transform: uppercase;
+    }
+    .actions-cell { justify-content: flex-end; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ================= AUTH SCREEN ================= -->
+<div id="authScreen" class="auth-container">
+  <div class="auth-card">
+    <div class="auth-logo">
+      <h1>⚡ COB Spare Manager</h1>
+      <p>SAIL - Bhilai Steel Plant</p>
+    </div>
+    
+    <div id="authMsg" class="msg hidden" style="color:var(--danger); margin-bottom:15px; text-align:center; font-weight:bold;"></div>
+    
+    <div style="display:flex; gap:10px; margin-bottom:20px;">
+      <button class="btn btn-primary" id="tabLogin" onclick="switchAuthTab('login')">Login</button>
+      <button class="btn btn-outline" id="tabSignup" onclick="switchAuthTab('signup')">Sign Up</button>
+    </div>
+
+    <form id="loginForm">
+      <div class="form-group">
+        <label>Employee ID</label>
+        <input type="text" name="empId" required placeholder="e.g. 12345678" autocomplete="username" autocapitalize="none">
+      </div>
+      <div class="form-group">
+        <label>Password</label>
+        <input type="password" name="password" required placeholder="••••••••" autocomplete="current-password">
+      </div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">Login</button>
+    </form>
+
+    <form id="signupForm" class="hidden">
+      <div class="form-group">
+        <label>Full Name</label>
+        <input type="text" name="name" required placeholder="e.g. Rakesh Kumar">
+      </div>
+      <div class="form-group">
+        <label>Employee ID</label>
+        <input type="text" name="empId" required placeholder="e.g. 12345678" autocapitalize="none">
+      </div>
+      <div class="form-group">
+        <label>Select Sections (Multi-select) *</label>
+        <div id="signupSections" style="max-height:200px; overflow-y:auto; padding-right:5px;"></div>
+      </div>
+      <div class="form-group">
+        <label>Password</label>
+        <input type="password" name="password" required minlength="6">
+      </div>
+      <div class="form-group">
+        <label>Confirm Password</label>
+        <input type="password" name="password2" required minlength="6">
+      </div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">Register (Requires Admin Approval)</button>
+    </form>
+  </div>
+</div>
+
+<!-- ================= MAIN APP ================= -->
+<div id="mainApp" class="app-wrapper hidden">
+  
+  <header class="top-header">
+    <div class="header-brand">
+      <div style="font-size:28px;">⚡</div>
+      <div>
+        <h1>COB Spare Manager</h1>
+        <p>Bhilai Steel Plant · Maintenance</p>
+      </div>
+    </div>
+    
+    <div class="header-user">
+      <div class="user-info">
+        <span id="uiName">User Name</span>
+        <small id="uiRole">Section</small>
+      </div>
+      <div class="avatar" id="uiAvatar">U</div>
+      <button class="btn btn-sm btn-outline" style="color:white; border-color:rgba(255,255,255,0.3);" onclick="logout()">Logout</button>
+    </div>
+  </header>
+
+  <nav class="nav-tabs" id="navTabs">
+    <button class="nav-tab active" data-tab="dashboard" onclick="navTo('dashboard')">Dashboard</button>
+    <button class="nav-tab" data-tab="myspares" onclick="navTo('myspares')">My Spares</button>
+    <button class="nav-tab" data-tab="analytics" onclick="navTo('analytics')">📊 Usage Patterns</button>
+    <button class="nav-tab hidden" id="tabAdminApprove" data-tab="approve" onclick="navTo('approve')">⚠️ Approvals</button>
+    <button class="nav-tab hidden" id="tabAdminAll" data-tab="admin" onclick="navTo('admin')">🔎 All Spares (Admin)</button>
+    <button class="nav-tab hidden" id="tabAdminUsers" data-tab="users" onclick="navTo('users')">👥 Users (Admin)</button>
+  </nav>
+
+  <div class="content-area" id="contentArea"></div>
+  
+  <div id="stickyBottomActions" class="sticky-actions hidden">
+    <button class="btn btn-outline" onclick="openAddSpareModal()">➕ Add Spare</button>
+    <button class="btn btn-primary" onclick="openGenericUseModal()">📤 Issue Spare</button>
+  </div>
+</div>
+
+<div id="modalContainer"></div>
+</body>
+</html>
